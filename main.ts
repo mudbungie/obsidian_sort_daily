@@ -1,4 +1,4 @@
-import { App, Plugin, PluginSettingTab, Setting, TFolder } from 'obsidian';
+import { App, Plugin, PluginSettingTab, Setting } from 'obsidian';
 import { around } from 'monkey-around';
 
 interface ReverseSortSettings {
@@ -15,11 +15,7 @@ export default class ReverseSortPlugin extends Plugin {
 
 	async onload() {
 		await this.loadSettings();
-		
-		this.app.workspace.onLayoutReady(() => {
-			this.patchFileExplorer();
-		});
-		
+		this.app.workspace.onLayoutReady(() => this.patchFileExplorer());
 		this.addSettingTab(new ReverseSortSettingTab(this.app, this));
 	}
 
@@ -37,45 +33,11 @@ export default class ReverseSortPlugin extends Plugin {
 						if (plugin.isReversing) return;
 						
 						old.call(this);
-						
 						plugin.isReversing = true;
 						
-						// Process all folders that are in or under the target path
-						if (this.fileItems) {
-							Object.keys(this.fileItems).forEach(path => {
-								// Check if this path is the target folder or inside it
-								const isTarget = path === plugin.settings.dailyFolderPath || 
-								                 path.startsWith(plugin.settings.dailyFolderPath + '/');
-								
-								if (isTarget) {
-									const folderItem = this.fileItems[path];
-									
-									if (folderItem && folderItem.childrenEl) {
-										const childrenContainer = folderItem.childrenEl;
-										const childDivs = Array.from(childrenContainer.children);
-										
-										const folderDivs = childDivs.filter(div => 
-											div.classList.contains('nav-folder')
-										);
-										
-										const fileDivs = childDivs.filter(div => 
-											div.classList.contains('nav-file')
-										);
-										
-										if (folderDivs.length > 0) {
-											folderDivs.reverse();
-											
-											folderDivs.forEach(div => childrenContainer.appendChild(div));
-											fileDivs.forEach(div => childrenContainer.appendChild(div));
-										}
-									}
-								}
-							});
-						}
+						plugin.reverseFoldersInPath(this.fileItems);
 						
-						setTimeout(() => {
-							plugin.isReversing = false;
-						}, 50);
+						setTimeout(() => plugin.isReversing = false, 50);
 					}
 				}
 			})
@@ -84,8 +46,33 @@ export default class ReverseSortPlugin extends Plugin {
 		setTimeout(() => fileExplorer.sort(), 100);
 	}
 
-	onunload() {
+	reverseFoldersInPath(fileItems: any) {
+		if (!fileItems) return;
+		
+		Object.keys(fileItems).forEach(path => {
+			if (!this.isTargetPath(path)) return;
+			
+			const folderItem = fileItems[path];
+			if (!folderItem?.childrenEl) return;
+			
+			const children = Array.from(folderItem.childrenEl.children);
+			const folders = children.filter(div => div.classList.contains('nav-folder'));
+			const files = children.filter(div => div.classList.contains('nav-file'));
+			
+			if (folders.length === 0) return;
+			
+			folders.reverse();
+			folders.forEach(div => folderItem.childrenEl.appendChild(div));
+			files.forEach(div => folderItem.childrenEl.appendChild(div));
+		});
 	}
+
+	isTargetPath(path: string): boolean {
+		return path === this.settings.dailyFolderPath || 
+		       path.startsWith(this.settings.dailyFolderPath + '/');
+	}
+
+	onunload() {}
 
 	async loadSettings() {
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
