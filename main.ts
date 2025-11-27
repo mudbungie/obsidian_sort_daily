@@ -1,5 +1,4 @@
 import { App, Plugin, PluginSettingTab, Setting } from 'obsidian';
-import { around } from 'monkey-around';
 
 interface ReverseSortSettings {
 	dailyFolderPath: string;
@@ -11,68 +10,86 @@ const DEFAULT_SETTINGS: ReverseSortSettings = {
 
 export default class ReverseSortPlugin extends Plugin {
 	settings: ReverseSortSettings;
-	private isReversing = false;
+	private observers: MutationObserver[] = [];
+	private processing = false;
 
 	async onload() {
 		await this.loadSettings();
-		this.app.workspace.onLayoutReady(() => this.patchFileExplorer());
+		this.app.workspace.onLayoutReady(() => this.setupObservers());
+		this.registerEvent(this.app.workspace.on('layout-change', () => this.setupObservers()));
 		this.addSettingTab(new ReverseSortSettingTab(this.app, this));
 	}
 
-	patchFileExplorer() {
-		const leaves = this.app.workspace.getLeavesOfType("file-explorer");
-		if (leaves.length === 0) return;
-		
-		const fileExplorer = leaves[0].view;
-		const plugin = this;
-		
-		this.register(
-			around(fileExplorer, {
-				sort(old) {
-					return function() {
-						if (plugin.isReversing) return;
-						
-						old.call(this);
-						plugin.isReversing = true;
-						
-						plugin.reverseFoldersInPath(this.fileItems);
-						
-						setTimeout(() => plugin.isReversing = false, 50);
-					}
-				}
-			})
-		);
-		
-		setTimeout(() => fileExplorer.sort(), 100);
-	}
+	setupObservers() {
+		this.clearObservers();
 
-	reverseFoldersInPath(fileItems: any) {
+		const leaves = this.app.workspace.getLeavesOfType('file-explorer');
+		if (leaves.length === 0) return;
+
+		const fileExplorer = leaves[0].view as any;
+		const fileItems = fileExplorer?.fileItems;
 		if (!fileItems) return;
-		
+
 		Object.keys(fileItems).forEach(path => {
 			if (!this.isTargetPath(path)) return;
-			
+
 			const folderItem = fileItems[path];
 			if (!folderItem?.childrenEl) return;
-			
-			const children = Array.from(folderItem.childrenEl.children);
-			const folders = children.filter(div => div.classList.contains('nav-folder'));
-			const files = children.filter(div => div.classList.contains('nav-file'));
-			
-			if (folders.length === 0) return;
-			
-			folders.reverse();
-			folders.forEach(div => folderItem.childrenEl.appendChild(div));
-			files.forEach(div => folderItem.childrenEl.appendChild(div));
+
+			// Initial sort
+			this.reverseSortElement(folderItem.childrenEl);
+
+			// Watch for changes
+			const observer = new MutationObserver(() => {
+				if (this.processing) return;
+				this.processing = true;
+				// Use requestAnimationFrame to batch and defer
+				requestAnimationFrame(() => {
+					this.reverseSortElement(folderItem.childrenEl);
+					this.processing = false;
+				});
+			});
+
+			observer.observe(folderItem.childrenEl, { childList: true });
+			this.observers.push(observer);
 		});
 	}
 
-	isTargetPath(path: string): boolean {
-		return path === this.settings.dailyFolderPath || 
-		       path.startsWith(this.settings.dailyFolderPath + '/');
+	reverseSortElement(el: HTMLElement) {
+		if (!el) return;
+
+		const children = Array.from(el.children) as HTMLElement[];
+		const folders = children.filter(div => div.classList.contains('nav-folder'));
+		const files = children.filter(div => div.classList.contains('nav-file'));
+
+		if (folders.length === 0) return;
+
+		// Check if already reversed (compare first and last folder data-path)
+		const firstPath = folders[0]?.querySelector('.nav-folder-title')?.getAttribute('data-path');
+		const lastPath = folders[folders.length - 1]?.querySelector('.nav-folder-title')?.getAttribute('data-path');
+		
+		if (firstPath && lastPath && firstPath > lastPath) {
+			return; // Already in descending order
+		}
+
+		folders.reverse();
+		folders.forEach(div => el.appendChild(div));
+		files.forEach(div => el.appendChild(div));
 	}
 
-	onunload() {}
+	isTargetPath(path: string): boolean {
+		return path === this.settings.dailyFolderPath ||
+			path.startsWith(this.settings.dailyFolderPath + '/');
+	}
+
+	clearObservers() {
+		this.observers.forEach(obs => obs.disconnect());
+		this.observers = [];
+	}
+
+	onunload() {
+		this.clearObservers();
+	}
 
 	async loadSettings() {
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
@@ -80,6 +97,7 @@ export default class ReverseSortPlugin extends Plugin {
 
 	async saveSettings() {
 		await this.saveData(this.settings);
+		this.setupObservers();
 	}
 }
 
@@ -92,7 +110,7 @@ class ReverseSortSettingTab extends PluginSettingTab {
 	}
 
 	display(): void {
-		const {containerEl} = this;
+		const { containerEl } = this;
 		containerEl.empty();
 
 		new Setting(containerEl)
